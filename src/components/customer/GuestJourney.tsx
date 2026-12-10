@@ -2,19 +2,22 @@
 
 import Link from 'next/link';
 import { RESTAURANT } from '../../config/restaurant';
+import { useCustomer } from './CustomerProvider';
 import type { MessageKey, Translator } from '../../i18n';
 
 /**
- * The guest's visit in four steps, from the QR code to paying: choose, the
- * waiter takes the order, enjoy, pay. Shown where a guest stops to wonder what
+ * The guest's visit in four steps, from the QR code to paying: choose, order
+ * (sent from the phone at a table with a shared cart, else taken by the
+ * waiter), enjoy, pay. Shown where a guest stops to wonder what
  * happens next — the start, the cart and the paying page — with where they are
  * now marked, so nobody waits for food they never ordered or sits waiting for
  * a bill that is never coming to the table.
  */
 export function GuestJourney({ current, t }: { current: 1 | 2 | 3 | 4; t: Translator }) {
+  const { sharedTable } = useCustomer();
   const steps: { label: MessageKey; href: string | null }[] = [
     { label: 'journey.choose', href: '/menu' },
-    { label: 'journey.order', href: '/cart' },
+    { label: sharedTable ? 'journey.send' : 'journey.order', href: '/cart' },
     { label: 'journey.enjoy', href: null },
     { label: PAYING.step, href: '/pay' },
   ];

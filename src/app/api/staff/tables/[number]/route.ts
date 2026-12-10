@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '../../../../../server/db/index';
 import { handleApiError } from '../../../../../server/http/api';
-import { NO_STORE, invalidBody, notServedHere } from '../../../../../server/http/table-cart-api';
+import { NO_STORE, invalidBody, notServedHere, cartDb } from '../../../../../server/http/table-cart-api';
 import { requireStaff } from '../../../../../server/staff/auth';
 import { listTables, updateTable } from '../../../../../server/services/table-cart-service';
 
@@ -23,7 +22,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ nu
     const { number } = await params;
     const body = Change.safeParse(await request.json().catch(() => null));
     if (!body.success) return invalidBody(body.error);
-    const database = await db();
+    const database = await cartDb();
     await updateTable(database, number, body.data);
     return NextResponse.json({ tables: await listTables(database) }, { headers: NO_STORE });
   } catch (error) {
@@ -38,7 +37,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ n
   try {
     requireStaff(request);
     const { number } = await params;
-    const database = await db();
+    const database = await cartDb();
     await updateTable(database, number, { isActive: false });
     return NextResponse.json({ tables: await listTables(database) }, { headers: NO_STORE });
   } catch (error) {

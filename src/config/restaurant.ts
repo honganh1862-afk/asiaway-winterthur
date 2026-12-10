@@ -60,6 +60,12 @@ export interface RestaurantProfile {
    */
   readonly staff: readonly string[];
   /**
+   * Every table clears itself at midnight, restaurant time, as "Clear all
+   * tables" would: lists left open overnight never greet the next day's
+   * guests. The staff can still clear a table, or all of them, at any time.
+   */
+  readonly clearAtMidnight: boolean;
+  /**
    * The guests' toilets, told on every guest page: the floor and the door
    * code. Shown to every guest anyway, so it is not a secret. Null: no notice.
    */
@@ -78,6 +84,7 @@ export const RESTAURANT_PROFILES: Readonly<Record<RestaurantLocation, Restaurant
     // "Asiaway" in Zürich-Oerlikon on Google Maps.
     reviewUrl: 'https://maps.app.goo.gl/nFY8toA4d164p12q7',
     staff: ['Belle'],
+    clearAtMidnight: true,
     toilet: null,
   },
   winterthur: {
@@ -97,6 +104,7 @@ export const RESTAURANT_PROFILES: Readonly<Record<RestaurantLocation, Restaurant
     // "Asiaway Restaurant Winterthur" on Google Maps.
     reviewUrl: 'https://maps.app.goo.gl/2zNqQCJNHLKMi4WA8',
     staff: ['Edmond', 'Viet', 'Xuan', 'Tami', 'Yen', 'April', 'Mersi', 'Trung', 'Belle', 'Hong Anh'],
+    clearAtMidnight: true,
     // Only by the lift, down to -1.
     toilet: { floor: '−1', code: 'E2020' },
   },

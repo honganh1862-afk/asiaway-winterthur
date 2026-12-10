@@ -25,6 +25,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   TABLE_EXISTS: 409,
   TABLE_IN_USE: 409,
   LINE_CONFIRMED: 409,
+  LINE_SENT: 409,
   ITEMS_UNAVAILABLE: 409,
 };
 

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useCustomer, type CartLine, type Course } from '../../components/customer/CustomerProvider';
 import { GuestJourney, PayPrompt } from '../../components/customer/GuestJourney';
+import { WaiterChoice, WaiterOnTheWay } from '../../components/customer/WaiterCall';
 import { formatMoney } from '../../lib/format';
 import type { MessageKey } from '../../i18n';
 
@@ -15,9 +16,11 @@ const COURSES: readonly Course[] = [1, 2, 3];
  *
  * At a table with a staff screen it is the table's shared list: each dish is a
  * starter, a main course or a dessert (drinks apart), with a special request
- * if wanted, and one for the whole table. The staff come to the table, check
- * it and confirm it; confirmed dishes go to the kitchen and from then on only
- * the staff change them. Dish numbers are printed large: they are what the
+ * if wanted, and one for the whole table. When the table is ready, a guest
+ * confirms the list and sends it to the staff, who confirm it in turn:
+ * confirmed dishes go to the kitchen. Once sent, a dish is the staff's to
+ * change. A table that would rather order with a waiter says so here instead,
+ * and the staff see it. Dish numbers are printed large: they are what the
  * staff type into the POS.
  *
  * Elsewhere it is a list on this phone, to show the waiter.
@@ -34,22 +37,39 @@ export default function CartPage() {
     setLineNote,
     tableNote,
     setTableNote,
-    pending,
+    unsent,
+    toConfirm,
+    sendOrder,
+    waiterCalled,
     clearCart,
     cartTotalCents,
     sharedTable,
   } = useCustomer();
   const router = useRouter();
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const send = async () => {
+    if (!window.confirm(t('cart.send.confirm'))) return;
+    setSending(true);
+    setFailed(!(await sendOrder()));
+    setSending(false);
+  };
 
   if (cart.length === 0) {
     return (
       <div className="space-y-4">
         <GuestJourney current={1} t={t} />
         <h1 className="h-section">{t('cart.title')}</h1>
-        <p className="card p-4 text-sm text-ink-muted">{t('cart.empty')}</p>
+        {sharedTable && waiterCalled ? (
+          <WaiterOnTheWay />
+        ) : (
+          <p className="card p-4 text-sm text-ink-muted">{t(sharedTable ? 'cart.empty.shared' : 'cart.empty')}</p>
+        )}
         <Link href="/menu" className="btn-primary w-full">
           {t('cart.browse')}
         </Link>
+        {sharedTable && <WaiterChoice />}
         <PayPrompt t={t} />
       </div>
     );
@@ -72,31 +92,42 @@ export default function CartPage() {
           : [{ key: 'food', title: t('course.food'), lines: food }]),
         { key: 'drinks', title: t('course.drinks'), lines: drinks },
       ].filter((g) => g.lines.length > 0);
-  const anyConfirmed = cart.some((l) => (l.confirmedQuantity ?? 0) > 0);
+  const anySent = cart.some((l) => (l.sentQuantity ?? 0) > 0);
 
   return (
     <div className="space-y-4">
       <GuestJourney current={2} t={t} />
       <h1 className="h-section">{t('cart.title')}</h1>
 
-      {/* Where the order stands: waiting for the staff, or on its way. */}
-      <div className="border-l-4 border-brand-600 bg-brand-50 p-3 text-sm text-ink">
-        {sharedTable ? (
-          pending > 0 || !anyConfirmed ? (
-            <>
-              <p className="font-semibold">{t('cart.shared.title', { table: sharedTable })}</p>
-              <p className="mt-0.5">{t('cart.status.waiting', { count: Math.max(pending, 1) })}</p>
-            </>
+      {/* Where the order stands: still being chosen, sent, or on its way. */}
+      {sharedTable && waiterCalled ? (
+        <WaiterOnTheWay />
+      ) : (
+        <div className="border-l-4 border-brand-600 bg-brand-50 p-3 text-sm text-ink" role="status">
+          {sharedTable ? (
+            unsent > 0 ? (
+              <>
+                <p className="font-semibold">
+                  {anySent ? t('cart.status.more') : t('cart.status.unsent', { table: sharedTable })}
+                </p>
+                <p className="mt-0.5">{t('cart.status.unsent.body')}</p>
+              </>
+            ) : toConfirm > 0 ? (
+              <>
+                <p className="font-semibold">{t('cart.status.sent')}</p>
+                <p className="mt-0.5">{t('cart.status.sent.body')}</p>
+              </>
+            ) : (
+              <p className="font-semibold">{t('cart.status.confirmed')}</p>
+            )
           ) : (
-            <p className="font-semibold">{t('cart.status.confirmed')}</p>
-          )
-        ) : (
-          <>
-            <p className="font-semibold">{t('cart.waiter.title')}</p>
-            <p className="mt-0.5">{t('cart.waiter.body')}</p>
-          </>
-        )}
-      </div>
+            <>
+              <p className="font-semibold">{t('cart.waiter.title')}</p>
+              <p className="mt-0.5">{t('cart.waiter.body')}</p>
+            </>
+          )}
+        </div>
+      )}
 
       {sharedTable && (
         <fieldset className="space-y-2">
@@ -152,10 +183,31 @@ export default function CartPage() {
       </div>
       <p className="text-xs text-ink-muted">{t('menu.vatNote')}</p>
 
+      {/* The guests' own step: the list goes to the staff, who confirm it. */}
+      {sharedTable && unsent > 0 && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={sending}
+            className="min-h-tap w-full rounded-xl bg-ok-500 px-4 py-4 text-base font-semibold text-white disabled:opacity-60"
+            onClick={send}
+          >
+            {sending ? t('cart.send.sending') : t('cart.send')}
+          </button>
+          <p className="text-center text-xs text-ink-muted">{t('cart.send.hint')}</p>
+          {failed && (
+            <p role="alert" className="text-center text-sm font-semibold text-danger-500">
+              {t('common.error')}
+            </p>
+          )}
+        </div>
+      )}
+      {sharedTable && (unsent > 0 || waiterCalled) && <WaiterChoice />}
+
       {/* Back to whichever menu, classic or modern, the guest came from. */}
       <button
         type="button"
-        className="btn-primary w-full"
+        className={`${sharedTable ? 'btn-secondary' : 'btn-primary'} w-full`}
         onClick={() => (window.history.length > 1 ? router.back() : router.push('/menu'))}
       >
         {t('cart.continue')}
@@ -197,9 +249,12 @@ function Line({
 }) {
   const { t } = useCustomer();
   const confirmed = shared ? (line.confirmedQuantity ?? 0) : 0;
-  const waiting = line.quantity - confirmed;
-  // A confirmed dish is the staff's to change: the guest can add more of it.
-  const locked = confirmed > 0;
+  // Never less than confirmed: an older server answer may not know "sent" yet.
+  const sent = shared ? Math.max(line.sentQuantity ?? 0, confirmed) : 0;
+  const waiting = sent - confirmed;
+  const notSent = line.quantity - sent;
+  // A sent dish is the staff's to change: the guest can add more of it.
+  const locked = sent > 0;
 
   return (
     <li className="space-y-2 p-3">
@@ -212,11 +267,14 @@ function Line({
         <div className="min-w-0 flex-1">
           <p className="font-medium leading-snug">{line.name}</p>
           <p className="text-sm text-ink-muted">{formatMoney(line.unitPriceCents)}</p>
-          {shared && confirmed > 0 && (
+          {confirmed > 0 && (
             <p className="text-xs font-semibold text-ok-500">{t('cart.confirmed', { count: confirmed })}</p>
           )}
-          {shared && waiting > 0 && confirmed > 0 && (
+          {waiting > 0 && (
             <p className="text-xs font-semibold text-brand-700">{t('cart.waiting', { count: waiting })}</p>
+          )}
+          {notSent > 0 && sent > 0 && (
+            <p className="text-xs font-semibold text-ink-muted">{t('cart.notSent', { count: notSent })}</p>
           )}
         </div>
         <p className="font-semibold">{formatMoney(line.unitPriceCents * line.quantity)}</p>
@@ -226,7 +284,7 @@ function Line({
         <button
           type="button"
           aria-label={`− ${line.name}`}
-          disabled={waiting <= 0}
+          disabled={notSent <= 0}
           className="btn-secondary min-w-tap px-3 disabled:opacity-40"
           onClick={() => onQuantity(line.quantity - 1)}
         >
@@ -243,14 +301,14 @@ function Line({
         >
           +
         </button>
-        {waiting > 0 && !locked && (
+        {notSent > 0 && !locked && (
           <button type="button" className="ml-auto min-h-tap px-2 text-sm text-danger-500" onClick={onRemove}>
             {t('cart.remove')}
           </button>
         )}
       </div>
 
-      {/* Starter, main course or dessert: the guest's choice until confirmed. */}
+      {/* Starter, main course or dessert: the guest's choice until sent. */}
       {inCourses && line.kind !== 'DRINK' && !locked && (
         <div className="flex items-center gap-2" role="group" aria-label={t('cart.course.label')}>
           {COURSES.map((c) => (

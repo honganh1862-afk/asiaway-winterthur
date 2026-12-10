@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { domainError } from '../../domain/errors';
 import { generateQrToken } from '../../domain/session/qr-token';
 import { isTableNumber } from '../../domain/table';
@@ -10,11 +10,11 @@ import {
   type FoodMenus,
   type MenuSchedule,
 } from '../../domain/menu/menus';
-import { restaurantWeekday } from '../../domain/menu/saturday';
+import { restaurantDate, restaurantWeekday } from '../../domain/menu/saturday';
 import { RESTAURANT } from '../../config/restaurant';
 import type { Locale } from '../../i18n/locales';
 import type { AppDatabase as Db } from '../db/client';
-import { menuCategories, menuItems, restaurantTables, tableCartLines, tableCarts } from '../db/schema';
+import { dailyResets, menuCategories, menuItems, restaurantTables, tableCartLines, tableCarts } from '../db/schema';
 
 /**
  * One shared cart per table.
@@ -22,16 +22,21 @@ import { menuCategories, menuItems, restaurantTables, tableCartLines, tableCarts
  * Every phone that scans a table's card reads and changes the same list, and
  * the staff see it on their phones. A guest adds a dish with +, chooses its
  * course in the cart (1 starter, 2 main course, 3 dessert; drinks have none)
- * and may type a special request for a dish or for the whole table. The staff
- * come to the table, check the list, change what is needed (and type requests
- * for guests ordering from the printed card), then confirm it: confirmed is
- * what goes to the kitchen. Clearing the table after paying closes the cart
- * (who and when are kept) and the table's next guests start a new one.
+ * and may type a special request for a dish or for the whole table.
  *
- * Confirmation is kept per line as a confirmed quantity. What is above it is
- * new and waits; a guest can add to a line but never take it below what is
- * confirmed, nor move or re-word a confirmed dish. The staff can change
- * anything, and confirm again.
+ * Then the guests either send the order from the phone, and the staff confirm
+ * it, or ask for a waiter and order with them, as from the printed menu: the
+ * waiter checks the list at the table, changes what is needed (and types
+ * requests for guests), then confirms it. Confirmed is what goes to the
+ * kitchen. Clearing the table after paying, or midnight, closes the cart (who
+ * and when are kept) and the table's next guests start a new one.
+ *
+ * Each line keeps how much of it was sent and how much confirmed, always
+ * confirmed <= sent <= quantity. Above sent, the guests are still choosing;
+ * between the two, it waits for the staff. A guest can add to a line but never
+ * take it below what was sent, nor move or re-word a dish once sent. What the
+ * staff add counts as sent: they are the ones taking the order. The staff can
+ * change anything, and confirm again.
  *
  * Changes are made line by line, each a single statement, so two guests
  * tapping at the same moment both count rather than one overwriting the other.
@@ -50,6 +55,8 @@ export interface TableCartLine {
   readonly volume: string | null;
   readonly unitPriceCents: number;
   readonly quantity: number;
+  /** How many of them were sent to the staff (or added by them); the rest are still being chosen. */
+  readonly sentQuantity: number;
   /** How many of them the staff have confirmed; the rest wait. */
   readonly confirmedQuantity: number;
   readonly isAvailable: boolean;
@@ -72,8 +79,16 @@ export interface TableCart {
   readonly allAtOnce: boolean;
   /** A special request for the whole table, or null. */
   readonly note: string | null;
-  /** Items waiting for the staff's confirmation (plus 1 for a new table request). */
+  /** Items not yet confirmed, sent or not (plus 1 for a new table request). */
   readonly pending: number;
+  /** Items sent and waiting for the staff to confirm them (plus 1 for a sent request). */
+  readonly toConfirm: number;
+  /** Items the guests have not sent yet (plus 1 for a request changed since sending). */
+  readonly unsent: number;
+  /** When the guests last sent their order, or null. */
+  readonly sentAt: string | null;
+  /** When the guests asked for a waiter to order with; null once answered. */
+  readonly waiterCalledAt: string | null;
   readonly confirmedAt: string | null;
   readonly confirmedBy: string | null;
   /** The food menus this table's guests see now: staff's choice, else the schedule. */
@@ -117,6 +132,15 @@ export function cleanNote(note: string | null | undefined, max = MAX_NOTE): stri
 
 function asCourse(value: number): Course {
   return value === 2 ? 2 : value === 3 ? 3 : 1;
+}
+
+/** Whether the table's request changed between two steps (typed, sent, confirmed). */
+function noteChanged(now: string | null, before: string | null): boolean {
+  return (now ?? null) !== (before ?? null);
+}
+
+function byTableNumber(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true });
 }
 
 async function activeTable(db: Db, tableNumber: string) {
@@ -168,6 +192,10 @@ export async function getTableCart(
       allAtOnce: false,
       note: null,
       pending: 0,
+      toConfirm: 0,
+      unsent: 0,
+      sentAt: null,
+      waiterCalledAt: null,
       confirmedAt: null,
       confirmedBy: null,
       ...menus,
@@ -192,6 +220,7 @@ export async function getTableCart(
       volume: item.volume,
       unitPriceCents: item.priceCents,
       quantity: line.quantity,
+      sentQuantity: Math.min(line.sentQuantity, line.quantity),
       confirmedQuantity: Math.min(line.confirmedQuantity, line.quantity),
       isAvailable: item.isAvailable,
       changedBy: line.changedBy,
@@ -210,6 +239,12 @@ export async function getTableCart(
     allAtOnce: cart.allAtOnce,
     note: cart.note,
     pending: lines.reduce((n, l) => n + l.quantity - l.confirmedQuantity, 0) + (newRequest ? 1 : 0),
+    toConfirm:
+      lines.reduce((n, l) => n + l.sentQuantity - l.confirmedQuantity, 0) +
+      (noteChanged(cart.sentNote, cart.confirmedNote) ? 1 : 0),
+    unsent: lines.reduce((n, l) => n + l.quantity - l.sentQuantity, 0) + (noteChanged(cart.note, cart.sentNote) ? 1 : 0),
+    sentAt: cart.sentAt?.toISOString() ?? null,
+    waiterCalledAt: cart.waiterCalledAt?.toISOString() ?? null,
     confirmedAt: cart.confirmedAt?.toISOString() ?? null,
     confirmedBy: cart.confirmedBy,
     ...menus,
@@ -225,11 +260,18 @@ export type CartChange =
   /** A special request for one dish in one course; empty removes it. */
   | { readonly menuItemId: string; readonly course: Course; readonly note: string };
 
+/** A guest cannot move or re-word a dish once it is sent, let alone confirmed. */
+function refuseIfSent(guest: boolean, line: { sentQuantity: number; confirmedQuantity: number }): void {
+  if (!guest) return;
+  if (line.confirmedQuantity > 0) throw domainError('LINE_CONFIRMED', 'Ask the staff to change a confirmed dish');
+  if (line.sentQuantity > 0) throw domainError('LINE_SENT', 'Ask the staff to change a dish already sent');
+}
+
 /**
  * Adds to, takes from, sets, moves or annotates one line of a table's cart,
  * opening the cart if the table has none. A guest cannot add a dish that is
  * sold out (the staff can, since they are the ones who know), nor change what
- * the staff have already confirmed.
+ * was already sent to the staff. What the staff add counts as sent.
  */
 export async function changeCartLine(db: Db, tableNumber: string, change: CartChange, actor: CartActor) {
   const table = await activeTable(db, tableNumber);
@@ -269,8 +311,8 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
     const current = async (course: Course) =>
       (await tx.select().from(tableCartLines).where(lineIn(course)))[0] ?? null;
     const target = [tableCartLines.cartId, tableCartLines.menuItemId, tableCartLines.course];
-    // A guest never takes a line below what is confirmed; the staff can.
-    const floor = guest ? sql`${tableCartLines.confirmedQuantity}` : sql`0`;
+    // A guest never takes a line below what was sent; the staff can.
+    const floor = guest ? sql`${tableCartLines.sentQuantity}` : sql`0`;
 
     let touched: Course[];
     if ('from' in change) {
@@ -279,11 +321,9 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
       touched = [from, to];
       const line = await current(from);
       if (from !== to && line) {
-        if (guest && line.confirmedQuantity > 0) {
-          throw domainError('LINE_CONFIRMED', 'Ask the staff to change a confirmed dish');
-        }
+        refuseIfSent(guest, line);
         // Taken whole out of one course and added to the other, in one step:
-        // its confirmed part and its request go with it.
+        // its sent and confirmed parts and its request go with it.
         await tx.delete(tableCartLines).where(lineIn(from));
         await tx
           .insert(tableCartLines)
@@ -292,6 +332,7 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
             menuItemId: item.id,
             course: to,
             quantity: line.quantity,
+            sentQuantity: line.sentQuantity,
             confirmedQuantity: line.confirmedQuantity,
             note: line.note,
             changedBy: by,
@@ -300,6 +341,7 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
             target,
             set: {
               quantity: sql`least(${MAX_QUANTITY}, ${tableCartLines.quantity} + ${line.quantity})`,
+              sentQuantity: sql`least(${MAX_QUANTITY}, ${tableCartLines.sentQuantity} + ${line.sentQuantity})`,
               confirmedQuantity: sql`least(${MAX_QUANTITY}, ${tableCartLines.confirmedQuantity} + ${line.confirmedQuantity})`,
               note: sql`coalesce(${tableCartLines.note}, ${line.note})`,
               changedBy: by,
@@ -311,21 +353,22 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
       touched = [];
       const line = await current(course);
       if (!line) throw domainError('VALIDATION_FAILED', 'That dish is not in the cart');
-      if (guest && line.confirmedQuantity > 0) {
-        throw domainError('LINE_CONFIRMED', 'Ask the staff to change a confirmed dish');
-      }
+      refuseIfSent(guest, line);
       await tx.update(tableCartLines).set({ note: cleanNote(change.note), changedBy: by }).where(lineIn(course));
     } else if ('delta' in change) {
       const course = courseOf(change.course);
       touched = [course];
       const delta = Math.trunc(change.delta);
+      // What the staff add is sent at once; what a guest adds waits to be sent.
+      const added = guest ? 0 : Math.max(0, delta);
       await tx
         .insert(tableCartLines)
-        .values({ cartId, menuItemId: item.id, course, quantity: clamp(delta), changedBy: by })
+        .values({ cartId, menuItemId: item.id, course, quantity: clamp(delta), sentQuantity: clamp(added), changedBy: by })
         .onConflictDoUpdate({
           target,
           set: {
             quantity: sql`least(${MAX_QUANTITY}, greatest(${floor}, ${tableCartLines.quantity} + ${delta}))`,
+            sentQuantity: sql`least(${MAX_QUANTITY}, ${tableCartLines.sentQuantity} + ${added})`,
             changedBy: by,
           },
         });
@@ -333,20 +376,27 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
       const course = courseOf(change.course);
       touched = [course];
       const quantity = clamp(change.quantity);
+      // The staff raising a line send what they add; a guest's waits.
+      const sentQuantity = guest
+        ? sql`${tableCartLines.sentQuantity}`
+        : sql`least(${MAX_QUANTITY}, ${tableCartLines.sentQuantity} + greatest(0, ${quantity} - ${tableCartLines.quantity}))`;
       await tx
         .insert(tableCartLines)
-        .values({ cartId, menuItemId: item.id, course, quantity, changedBy: by })
+        .values({ cartId, menuItemId: item.id, course, quantity, sentQuantity: guest ? 0 : quantity, changedBy: by })
         .onConflictDoUpdate({
           target,
-          set: { quantity: sql`greatest(${floor}, ${quantity})`, changedBy: by },
+          set: { quantity: sql`greatest(${floor}, ${quantity})`, sentQuantity, changedBy: by },
         });
     }
 
-    // The staff taking a line below what they confirmed confirm the lower amount.
+    // The staff taking a line below what was sent or confirmed send and confirm the lower amount.
     for (const course of touched) {
       await tx
         .update(tableCartLines)
-        .set({ confirmedQuantity: sql`least(${tableCartLines.confirmedQuantity}, ${tableCartLines.quantity})` })
+        .set({
+          sentQuantity: sql`least(${tableCartLines.sentQuantity}, ${tableCartLines.quantity})`,
+          confirmedQuantity: sql`least(${tableCartLines.confirmedQuantity}, ${tableCartLines.quantity})`,
+        })
         .where(lineIn(course));
       await tx.delete(tableCartLines).where(and(lineIn(course), eq(tableCartLines.quantity, 0)));
     }
@@ -354,14 +404,23 @@ export async function changeCartLine(db: Db, tableNumber: string, change: CartCh
   });
 }
 
-/** A special request for the whole table, from a guest or the staff; empty removes it. */
-export async function setTableNote(db: Db, tableNumber: string, note: string): Promise<void> {
+/**
+ * A special request for the whole table, from a guest or the staff; empty
+ * removes it. A guest's change waits to be sent; the staff's counts as sent.
+ */
+export async function setTableNote(
+  db: Db,
+  tableNumber: string,
+  note: string,
+  actor: CartActor = 'guest',
+): Promise<void> {
   const table = await activeTable(db, tableNumber);
+  const text = cleanNote(note, MAX_TABLE_NOTE);
   await db.transaction(async (tx: Db) => {
     const cartId = await ensureCart(tx, table.id);
     await tx
       .update(tableCarts)
-      .set({ note: cleanNote(note, MAX_TABLE_NOTE), updatedAt: new Date() })
+      .set({ note: text, ...(actor === 'guest' ? {} : { sentNote: text }), updatedAt: new Date() })
       .where(eq(tableCarts.id, cartId));
   });
 }
@@ -369,26 +428,98 @@ export async function setTableNote(db: Db, tableNumber: string, note: string): P
 export const MAX_TABLE_NOTE = 300;
 
 /**
- * The staff have checked the list with the guests: everything on it, and the
- * table's request, is confirmed and goes to the kitchen. Returns how many items
- * were newly confirmed.
+ * The guests have checked their list and send it to the staff: everything on
+ * it, and the table's request, now waits for the staff to confirm it, and only
+ * the staff can change it. Any call for a waiter is answered by it. Returns how
+ * many items were newly sent; with nothing new, nothing changes.
  */
-export async function confirmOrder(db: Db, tableNumber: string, staffName: string): Promise<number> {
+export async function sendOrder(db: Db, tableNumber: string, now: Date = new Date()): Promise<number> {
   const table = await activeTable(db, tableNumber);
   return db.transaction(async (tx: Db) => {
     const cartId = await openCartId(tx, table.id);
     if (!cartId) return 0;
+    const [cart] = await tx.select().from(tableCarts).where(eq(tableCarts.id, cartId));
     const [row] = await tx
-      .select({ n: sql<number>`coalesce(sum(${tableCartLines.quantity} - ${tableCartLines.confirmedQuantity}), 0)::int` })
+      .select({ n: sql<number>`coalesce(sum(${tableCartLines.quantity} - ${tableCartLines.sentQuantity}), 0)::int` })
+      .from(tableCartLines)
+      .where(eq(tableCartLines.cartId, cartId));
+    const sent = Number(row?.n ?? 0) + (noteChanged(cart!.note, cart!.sentNote) ? 1 : 0);
+    if (sent === 0) return 0;
+    await tx
+      .update(tableCartLines)
+      .set({ sentQuantity: sql`${tableCartLines.quantity}` })
+      .where(eq(tableCartLines.cartId, cartId));
+    await tx
+      .update(tableCarts)
+      .set({ sentNote: sql`${tableCarts.note}`, sentAt: now, waiterCalledAt: null, updatedAt: now })
+      .where(eq(tableCarts.id, cartId));
+    return sent;
+  });
+}
+
+/**
+ * The guests would rather order with a waiter (true), or changed their mind
+ * (false); a member of staff answering the call sets it back to false too.
+ * The first call's time is kept while it waits.
+ */
+export async function setWaiterCall(db: Db, tableNumber: string, called: boolean): Promise<void> {
+  const table = await activeTable(db, tableNumber);
+  await db.transaction(async (tx: Db) => {
+    const cartId = called ? await ensureCart(tx, table.id) : await openCartId(tx, table.id);
+    if (!cartId) return;
+    await tx
+      .update(tableCarts)
+      .set({
+        waiterCalledAt: called ? sql`coalesce(${tableCarts.waiterCalledAt}, now())` : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(tableCarts.id, cartId));
+  });
+}
+
+/**
+ * The staff confirm the order: it goes to the kitchen. 'sent' confirms what
+ * the guests sent (and what the staff added), leaving what the guests are
+ * still choosing; 'all' confirms the whole list, checked with the guests at the
+ * table. Either answers a call for a waiter. Returns how many items were newly
+ * confirmed.
+ */
+export async function confirmOrder(
+  db: Db,
+  tableNumber: string,
+  staffName: string,
+  scope: 'sent' | 'all' = 'all',
+): Promise<number> {
+  const table = await activeTable(db, tableNumber);
+  const all = scope === 'all';
+  const upTo = all ? tableCartLines.quantity : tableCartLines.sentQuantity;
+  return db.transaction(async (tx: Db) => {
+    const cartId = await openCartId(tx, table.id);
+    if (!cartId) return 0;
+    const [row] = await tx
+      .select({ n: sql<number>`coalesce(sum(${upTo} - ${tableCartLines.confirmedQuantity}), 0)::int` })
       .from(tableCartLines)
       .where(eq(tableCartLines.cartId, cartId));
     await tx
       .update(tableCartLines)
-      .set({ confirmedQuantity: sql`${tableCartLines.quantity}` })
+      .set(
+        all
+          ? { sentQuantity: sql`${tableCartLines.quantity}`, confirmedQuantity: sql`${tableCartLines.quantity}` }
+          : { confirmedQuantity: sql`${tableCartLines.sentQuantity}` },
+      )
       .where(eq(tableCartLines.cartId, cartId));
+    const now = new Date();
     await tx
       .update(tableCarts)
-      .set({ confirmedNote: sql`${tableCarts.note}`, confirmedAt: new Date(), confirmedBy: staffName, updatedAt: new Date() })
+      .set({
+        ...(all
+          ? { sentNote: sql`${tableCarts.note}`, confirmedNote: sql`${tableCarts.note}` }
+          : { confirmedNote: sql`${tableCarts.sentNote}` }),
+        confirmedAt: now,
+        confirmedBy: staffName,
+        waiterCalledAt: null,
+        updatedAt: now,
+      })
       .where(eq(tableCarts.id, cartId));
     return Number(row?.n ?? 0);
   });
@@ -455,22 +586,84 @@ export async function clearAllTables(db: Db, staffName: string): Promise<string[
     return (await tx.select().from(restaurantTables))
       .filter((t) => ids.has(t.id))
       .map((t) => t.tableNumber)
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      .sort(byTableNumber);
   });
+}
+
+/** Who cleared a table at midnight, where a member of staff's name would be. */
+export const CLEARED_AT_MIDNIGHT = 'midnight';
+
+/** The day each database handle has already been checked for, so a busy day costs one statement per server. */
+const midnightChecked = new WeakMap<object, string>();
+
+/**
+ * Midnight, restaurant time: every table still open from an earlier day is
+ * cleared, as "Clear all tables" would (who and when are kept, and the staff's
+ * menu choices go back to the schedule), so the next day's first guests never
+ * find someone else's list. No timer: the first request of the day, from a
+ * guest or a staff phone, does it, and only once. The day's row in
+ * daily_resets is the proof, and a second server asking at the same moment
+ * waits for the first, then finds it done. Returns the tables cleared.
+ */
+export async function clearAtMidnight(db: Db, now: Date = new Date()): Promise<string[]> {
+  const day = restaurantDate(now);
+  if (midnightChecked.get(db) === day) return [];
+  const cleared = await db.transaction(async (tx: Db) => {
+    const claimed = await tx
+      .insert(dailyResets)
+      .values({ day })
+      .onConflictDoNothing()
+      .returning({ day: dailyResets.day });
+    if (claimed.length === 0) return [];
+
+    const open = await tx
+      .select({ id: tableCarts.id, tableId: tableCarts.tableId, openedAt: tableCarts.openedAt })
+      .from(tableCarts)
+      .where(isNull(tableCarts.clearedAt));
+    // Opened on an earlier day in Zurich: a list opened after midnight stays.
+    const stale = open.filter((c) => restaurantDate(c.openedAt) < day);
+    if (stale.length > 0) {
+      await tx
+        .update(tableCarts)
+        .set({ clearedAt: now, clearedBy: CLEARED_AT_MIDNIGHT })
+        .where(inArray(tableCarts.id, stale.map((c) => c.id)));
+    }
+    await tx
+      .update(restaurantTables)
+      .set({ menuOverride: null })
+      .where(sql`${restaurantTables.menuOverride} is not null`);
+    await tx.update(dailyResets).set({ tablesCleared: stale.length }).where(eq(dailyResets.day, day));
+
+    const ids = new Set(stale.map((c) => c.tableId));
+    return (await tx.select().from(restaurantTables))
+      .filter((t) => ids.has(t.id))
+      .map((t) => t.tableNumber)
+      .sort(byTableNumber);
+  });
+  midnightChecked.set(db, day);
+  return cleared;
 }
 
 export interface TableOverview {
   readonly tableNumber: string;
   readonly area: 'INSIDE' | 'OUTSIDE' | null;
   readonly isActive: boolean;
+  /** The guests asked for a waiter to order with, at this time; null otherwise. */
+  readonly waiterCalledAt: string | null;
   /** The open cart, or null for a free table. */
   readonly cart: {
     count: number;
     totalCents: number;
     updatedAt: string;
     allAtOnce: boolean;
-    /** Items waiting for the staff's confirmation. */
+    /** Items not yet confirmed, sent or not. */
     pending: number;
+    /** Items the guests sent (or the staff added), waiting for the staff to confirm them. */
+    toConfirm: number;
+    /** Items the guests are still choosing: not sent yet. */
+    unsent: number;
+    /** When the guests last sent their order, or null. */
+    sentAt: string | null;
     /** Something has been confirmed (sent to the kitchen) at this table. */
     confirmed: boolean;
   } | null;
@@ -487,9 +680,14 @@ export async function listTables(db: Db): Promise<TableOverview[]> {
       count: sql<number>`coalesce(sum(${tableCartLines.quantity}), 0)::int`,
       totalCents: sql<number>`coalesce(sum(${tableCartLines.quantity} * ${menuItems.priceCents}), 0)::int`,
       pendingItems: sql<number>`coalesce(sum(${tableCartLines.quantity} - ${tableCartLines.confirmedQuantity}), 0)::int`,
+      sentItems: sql<number>`coalesce(sum(${tableCartLines.sentQuantity} - ${tableCartLines.confirmedQuantity}), 0)::int`,
+      unsentItems: sql<number>`coalesce(sum(${tableCartLines.quantity} - ${tableCartLines.sentQuantity}), 0)::int`,
       note: tableCarts.note,
+      sentNote: tableCarts.sentNote,
       confirmedNote: tableCarts.confirmedNote,
+      sentAt: tableCarts.sentAt,
       confirmedAt: tableCarts.confirmedAt,
+      waiterCalledAt: tableCarts.waiterCalledAt,
     })
     .from(tableCarts)
     .leftJoin(tableCartLines, eq(tableCartLines.cartId, tableCarts.id))
@@ -500,8 +698,11 @@ export async function listTables(db: Db): Promise<TableOverview[]> {
       tableCarts.updatedAt,
       tableCarts.allAtOnce,
       tableCarts.note,
+      tableCarts.sentNote,
       tableCarts.confirmedNote,
+      tableCarts.sentAt,
       tableCarts.confirmedAt,
+      tableCarts.waiterCalledAt,
     );
   const byTable = new Map(carts.map((c) => [c.tableId, c]));
 
@@ -512,6 +713,8 @@ export async function listTables(db: Db): Promise<TableOverview[]> {
         tableNumber: t.tableNumber,
         area: t.area,
         isActive: t.isActive,
+        // A call for a waiter shows even before anything is in the cart.
+        waiterCalledAt: cart?.waiterCalledAt?.toISOString() ?? null,
         // An open cart emptied line by line is a free table again.
         cart:
           cart && Number(cart.count) > 0
@@ -523,12 +726,15 @@ export async function listTables(db: Db): Promise<TableOverview[]> {
                 pending:
                   Number(cart.pendingItems) +
                   (cart.note !== null && cart.note !== cart.confirmedNote ? 1 : 0),
+                toConfirm: Number(cart.sentItems) + (noteChanged(cart.sentNote, cart.confirmedNote) ? 1 : 0),
+                unsent: Number(cart.unsentItems) + (noteChanged(cart.note, cart.sentNote) ? 1 : 0),
+                sentAt: cart.sentAt?.toISOString() ?? null,
                 confirmed: cart.confirmedAt !== null,
               }
             : null,
       };
     })
-    .sort((a, b) => a.tableNumber.localeCompare(b.tableNumber, undefined, { numeric: true }));
+    .sort((a, b) => byTableNumber(a.tableNumber, b.tableNumber));
 }
 
 export async function createTable(

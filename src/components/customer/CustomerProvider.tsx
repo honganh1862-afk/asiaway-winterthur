@@ -29,8 +29,10 @@ import { restaurantWeekday } from '../../domain/menu/saturday';
  * close or a phone locking itself mid-meal does not lose it, and it is a list
  * for the guest to show the waiter.
  *
- * Either way, nothing reaches the kitchen: the waiter takes the order at the
- * table and keys it into the POS.
+ * At a table's shared cart the guests send their order from the phone, and the
+ * staff confirm it; or they ask for a waiter and order with them. Elsewhere the
+ * waiter takes the order at the table. Either way, nothing reaches the kitchen
+ * until the staff confirm it and key it into the POS.
  */
 export type Course = 1 | 2 | 3;
 
@@ -44,6 +46,8 @@ export interface CartLine {
   readonly course?: Course;
   /** Known for a table's shared cart, which shows drinks apart. */
   readonly kind?: 'FOOD' | 'DRINK';
+  /** How many the guests have sent to the staff (or the staff added); a shared cart only. */
+  readonly sentQuantity?: number;
   /** How many the staff have confirmed (sent to the kitchen); a shared cart only. */
   readonly confirmedQuantity?: number;
   /** A special request for this dish. */
@@ -69,8 +73,18 @@ interface CustomerState {
   setLineNote: (menuItemId: string, course: Course, note: string) => void;
   tableNote: string | null;
   setTableNote: (note: string) => void;
-  /** Items waiting for the staff to confirm them. */
+  /** Items waiting for the staff to confirm them, sent or not. */
   pending: number;
+  /** Items (and a changed request) the guests have not sent yet. */
+  unsent: number;
+  /** Items sent and waiting for the staff to confirm them. */
+  toConfirm: number;
+  /** Sends the table's list to the staff; true once the server has it. */
+  sendOrder: () => Promise<boolean>;
+  /** The table asked for a waiter to order with, and no one has answered yet. */
+  waiterCalled: boolean;
+  /** Asks for a waiter to order with (true), or no longer (false). */
+  callWaiter: (called: boolean) => Promise<boolean>;
   clearCart: () => void;
   /** How many of one dish are in the cart, for the badge on its add button. */
   quantityOf: (menuItemId: string) => number;
@@ -97,6 +111,9 @@ interface ServerCart {
   menus: FoodMenus;
   note: string | null;
   pending: number;
+  unsent: number;
+  toConfirm: number;
+  waiterCalledAt: string | null;
   lines: {
     menuItemId: string;
     name: string;
@@ -105,6 +122,7 @@ interface ServerCart {
     quantity: number;
     course: Course;
     kind: 'FOOD' | 'DRINK';
+    sentQuantity: number;
     confirmedQuantity: number;
     note: string | null;
   }[];
@@ -119,6 +137,7 @@ function fromServer(cart: ServerCart): CartLine[] {
     quantity: l.quantity,
     course: l.course,
     kind: l.kind,
+    sentQuantity: l.sentQuantity,
     confirmedQuantity: l.confirmedQuantity,
     note: l.note,
   }));
@@ -130,7 +149,9 @@ type CartChange =
   | { menuItemId: string; from: Course; to: Course }
   | { menuItemId: string; course: Course; note: string }
   | { allAtOnce: boolean }
-  | { tableNote: string };
+  | { tableNote: string }
+  | { send: true }
+  | { waiter: boolean };
 
 function read<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -170,6 +191,9 @@ export function CustomerProvider({
   const [foodMenus, setFoodMenus] = useState<FoodMenus>('BOTH');
   const [tableNote, setTableNoteState] = useState<string | null>(null);
   const [pending, setPending] = useState(0);
+  const [unsent, setUnsent] = useState(0);
+  const [toConfirm, setToConfirm] = useState(0);
+  const [waiterCalled, setWaiterCalled] = useState(false);
 
   useEffect(() => {
     const storedLocale = read<string>(LOCALE_KEY, DEFAULT_LOCALE);
@@ -213,6 +237,9 @@ export function CustomerProvider({
     setAllAtOnceState(data.allAtOnce);
     setTableNoteState(data.note);
     setPending(data.pending);
+    setUnsent(data.unsent);
+    setToConfirm(data.toConfirm);
+    setWaiterCalled(data.waiterCalledAt !== null);
   };
 
   const refresh = useCallback(async () => {
@@ -238,8 +265,8 @@ export function CustomerProvider({
   }, [sharedTable, locale]);
 
   const send = useCallback(
-    async (change: CartChange) => {
-      if (!sharedTable) return;
+    async (change: CartChange): Promise<boolean> => {
+      if (!sharedTable) return false;
       changes.current += 1;
       inFlight.current += 1;
       try {
@@ -257,9 +284,11 @@ export function CustomerProvider({
           apply(data);
           setFoodMenus(data.menus);
         } else if (!response.ok) await refresh();
+        return response.ok;
       } catch {
         inFlight.current -= 1;
         await refresh();
+        return false;
       }
     },
     [sharedTable, locale, refresh],
@@ -392,6 +421,19 @@ export function CustomerProvider({
     [send, sharedTable],
   );
 
+  // The table's list goes to the staff, who confirm it. Sent dishes are theirs.
+  const sendOrder = useCallback(async () => (sharedTable ? send({ send: true }) : false), [send, sharedTable]);
+
+  // Ordering with a waiter instead: the staff see that this table wants one.
+  const callWaiter = useCallback(
+    async (called: boolean) => {
+      if (!sharedTable) return false;
+      setWaiterCalled(called);
+      return send({ waiter: called });
+    },
+    [send, sharedTable],
+  );
+
   // A shared cart is the whole table's: one guest cannot empty it for everyone.
   // The staff clear it once the table has paid.
   const clearCart = useCallback(() => {
@@ -420,6 +462,11 @@ export function CustomerProvider({
       tableNote,
       setTableNote,
       pending,
+      unsent,
+      toConfirm,
+      sendOrder,
+      waiterCalled,
+      callWaiter,
       clearCart,
       quantityOf,
       cartCount: cart.reduce((n, l) => n + l.quantity, 0),
@@ -441,6 +488,11 @@ export function CustomerProvider({
       tableNote,
       setTableNote,
       pending,
+      unsent,
+      toConfirm,
+      sendOrder,
+      waiterCalled,
+      callWaiter,
       clearCart,
       quantityOf,
       sharedTable,

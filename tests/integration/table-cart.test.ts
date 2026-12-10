@@ -2,10 +2,14 @@ import { resolve } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestContext } from '../helpers/db';
-import { menuItems, tableCarts } from '../../src/server/db/schema';
+import { dailyResets, menuItems, restaurantTables, tableCarts } from '../../src/server/db/schema';
 import { applyShippedMenu, loadShippedMenu } from '../../src/server/menu/sync-menu';
 import { RESTAURANT_PROFILES } from '../../src/config/restaurant';
 import {
+  CLEARED_AT_MIDNIGHT,
+  clearAtMidnight,
+  sendOrder,
+  setWaiterCall,
   confirmOrder,
   setTableNote,
   clearAllTables,
@@ -74,7 +78,8 @@ describe('one shared cart per table', () => {
   });
 
   it('removes a line taken down to nothing', async () => {
-    await changeCartLine(db, '220', { menuItemId: pho, delta: -3 }, 'guest');
+    // The staff's dish is theirs to take away (a guest cannot: see "sending the order").
+    await changeCartLine(db, '220', { menuItemId: pho, delta: -3 }, { staff: 'Xuan' });
     expect((await getTableCart(db, '220', 'en')).lines.map((l) => l.menuItemId)).toEqual([springRolls]);
     // Taking away what is not there changes nothing.
     await changeCartLine(db, '220', { menuItemId: pho, delta: -1 }, 'guest');
@@ -87,7 +92,7 @@ describe('one shared cart per table', () => {
       code: 'ITEMS_UNAVAILABLE',
     });
     await changeCartLine(db, '220', { menuItemId: pho, delta: 1 }, { staff: 'Edmond' });
-    await changeCartLine(db, '220', { menuItemId: pho, quantity: 0 }, 'guest');
+    await changeCartLine(db, '220', { menuItemId: pho, quantity: 0 }, { staff: 'Edmond' });
     await db.update(menuItems).set({ isAvailable: true }).where(eq(menuItems.id, pho));
   });
 
@@ -343,5 +348,200 @@ describe('courses, confirmation and special requests', () => {
     expect((await getTableCart(db, '240', 'en')).pending).toBe(1);
     await confirmOrder(db, '240', 'Belle');
     expect((await getTableCart(db, '240', 'en')).pending).toBe(0);
+  });
+});
+
+describe('sending the order', () => {
+  beforeAll(async () => {
+    await createTable(db, { tableNumber: '250' });
+  });
+  const cart = () => getTableCart(db, '250', 'en');
+  const board = async () => (await listTables(db)).find((t) => t.tableNumber === '250')!;
+
+  it('keeps what the guests choose unsent until they send it', async () => {
+    await changeCartLine(db, '250', { menuItemId: springRolls, delta: 2 }, 'guest');
+    await changeCartLine(db, '250', { menuItemId: pho, delta: 1 }, 'guest');
+    await setTableNote(db, '250', 'No peanuts at all');
+    // 3 dishes and the table's request.
+    expect(await cart()).toMatchObject({ unsent: 4, toConfirm: 0, sentAt: null });
+    expect((await board()).cart).toMatchObject({ unsent: 4, toConfirm: 0, sentAt: null });
+  });
+
+  it('sends everything to the staff, who see it waiting for them', async () => {
+    expect(await sendOrder(db, '250')).toBe(4);
+    const sent = await cart();
+    expect(sent).toMatchObject({ unsent: 0, toConfirm: 4 });
+    expect(sent.sentAt).not.toBeNull();
+    expect(sent.lines.every((l) => l.sentQuantity === l.quantity && l.confirmedQuantity === 0)).toBe(true);
+    expect((await board()).cart).toMatchObject({ unsent: 0, toConfirm: 4, sentAt: sent.sentAt });
+  });
+
+  it('changes nothing when there is nothing new to send', async () => {
+    const before = (await cart()).sentAt;
+    expect(await sendOrder(db, '250', new Date(Date.now() + 60_000))).toBe(0);
+    expect((await cart()).sentAt).toBe(before);
+  });
+
+  it('stops a guest changing what was sent, but lets them add more, which waits to be sent', async () => {
+    await changeCartLine(db, '250', { menuItemId: springRolls, delta: -1 }, 'guest');
+    await changeCartLine(db, '250', { menuItemId: springRolls, quantity: 0 }, 'guest');
+    expect((await cart()).lines.find((l) => l.menuItemId === springRolls)!.quantity).toBe(2);
+    await expect(
+      changeCartLine(db, '250', { menuItemId: pho, from: 2, to: 1 }, 'guest'),
+    ).rejects.toMatchObject({ code: 'LINE_SENT' });
+    await expect(
+      changeCartLine(db, '250', { menuItemId: pho, course: 2, note: 'extra spicy' }, 'guest'),
+    ).rejects.toMatchObject({ code: 'LINE_SENT' });
+
+    await changeCartLine(db, '250', { menuItemId: springRolls, delta: 1 }, 'guest');
+    expect(await cart()).toMatchObject({ unsent: 1, toConfirm: 4 });
+    // What is not yet sent, the guest can still take back.
+    await changeCartLine(db, '250', { menuItemId: springRolls, delta: -1 }, 'guest');
+    expect(await cart()).toMatchObject({ unsent: 0, toConfirm: 4 });
+    await changeCartLine(db, '250', { menuItemId: cola, delta: 1 }, 'guest');
+  });
+
+  it('lets the staff confirm what was sent, leaving what the guests are still choosing', async () => {
+    // Three dishes (the request is confirmed with them, but is not a dish).
+    expect(await confirmOrder(db, '250', 'Viet', 'sent')).toBe(3);
+    const confirmed = await cart();
+    expect(confirmed).toMatchObject({ toConfirm: 0, unsent: 1, confirmedBy: 'Viet' });
+    expect(confirmed.lines.find((l) => l.menuItemId === cola)).toMatchObject({ quantity: 1, sentQuantity: 0, confirmedQuantity: 0 });
+    expect(confirmed.lines.find((l) => l.menuItemId === pho)).toMatchObject({ quantity: 1, confirmedQuantity: 1 });
+  });
+
+  it('lets the staff confirm the whole list with the guests at the table', async () => {
+    expect(await confirmOrder(db, '250', 'Viet', 'all')).toBe(1);
+    const all = await cart();
+    expect(all).toMatchObject({ toConfirm: 0, unsent: 0, pending: 0 });
+    expect(all.lines.every((l) => l.confirmedQuantity === l.quantity && l.sentQuantity === l.quantity)).toBe(true);
+  });
+
+  it('counts what the staff add as sent: theirs to confirm, not the guests\' to take away', async () => {
+    await changeCartLine(db, '250', { menuItemId: pho, delta: 1 }, { staff: 'Xuan' });
+    await changeCartLine(db, '250', { menuItemId: cola, quantity: 3 }, { staff: 'Xuan' });
+    expect(await cart()).toMatchObject({ toConfirm: 3, unsent: 0 });
+    await changeCartLine(db, '250', { menuItemId: pho, delta: -1 }, 'guest');
+    expect((await cart()).lines.find((l) => l.menuItemId === pho)!.quantity).toBe(2);
+    // The staff can take it back down, below what was sent and confirmed.
+    await changeCartLine(db, '250', { menuItemId: cola, quantity: 0 }, { staff: 'Xuan' });
+    expect((await cart()).lines.find((l) => l.menuItemId === cola)).toBeUndefined();
+    expect(await cart()).toMatchObject({ toConfirm: 1 });
+    await confirmOrder(db, '250', 'Xuan', 'sent');
+  });
+
+  it('waits for the guests to send a changed request, then for the staff to confirm it', async () => {
+    await setTableNote(db, '250', 'No peanuts, and a candle on the dessert');
+    expect(await cart()).toMatchObject({ unsent: 1, toConfirm: 0 });
+    expect(await sendOrder(db, '250')).toBe(1);
+    expect(await cart()).toMatchObject({ unsent: 0, toConfirm: 1 });
+    await confirmOrder(db, '250', 'Yen', 'sent');
+    expect(await cart()).toMatchObject({ unsent: 0, toConfirm: 0, pending: 0 });
+    // A request the staff type is theirs: sent, and waiting for confirmation.
+    await setTableNote(db, '250', 'Table moved to 251', { staff: 'Yen' });
+    expect(await cart()).toMatchObject({ unsent: 0, toConfirm: 1 });
+    await clearTable(db, '250', 'Yen');
+  });
+});
+
+describe('ordering with a waiter', () => {
+  beforeAll(async () => {
+    await createTable(db, { tableNumber: '260' });
+  });
+  const board = async () => (await listTables(db)).find((t) => t.tableNumber === '260')!;
+
+  it('shows the staff a table that asks for a waiter, even with nothing chosen', async () => {
+    await setWaiterCall(db, '260', true);
+    const called = await board();
+    expect(called.waiterCalledAt).not.toBeNull();
+    expect(called.cart).toBeNull();
+    expect((await getTableCart(db, '260', 'en')).waiterCalledAt).toBe(called.waiterCalledAt);
+    // Asking again keeps the first time.
+    await setWaiterCall(db, '260', true);
+    expect((await board()).waiterCalledAt).toBe(called.waiterCalledAt);
+  });
+
+  it('is answered by a member of staff', async () => {
+    await setWaiterCall(db, '260', false);
+    expect((await board()).waiterCalledAt).toBeNull();
+  });
+
+  it('is answered by sending the order, or by the staff confirming it', async () => {
+    await changeCartLine(db, '260', { menuItemId: pho, delta: 1 }, 'guest');
+    await setWaiterCall(db, '260', true);
+    await sendOrder(db, '260');
+    expect((await board()).waiterCalledAt).toBeNull();
+
+    await changeCartLine(db, '260', { menuItemId: springRolls, delta: 1 }, 'guest');
+    await setWaiterCall(db, '260', true);
+    expect((await board()).cart).toMatchObject({ unsent: 1, toConfirm: 1 });
+    await confirmOrder(db, '260', 'Trung', 'all');
+    expect((await board()).waiterCalledAt).toBeNull();
+    expect((await board()).cart).toMatchObject({ unsent: 0, toConfirm: 0 });
+  });
+
+  it('goes with the table when it is cleared', async () => {
+    await setWaiterCall(db, '260', true);
+    await clearTable(db, '260', 'Trung');
+    expect((await board()).waiterCalledAt).toBeNull();
+  });
+});
+
+describe('midnight', () => {
+  // Zurich is UTC+1 in January: 23:30 there is 22:30 UTC, 00:10 is 23:10 UTC, the same UTC day.
+  const lateEvening = new Date('2030-01-01T22:30:00Z');
+  const justAfterMidnight = new Date('2030-01-01T23:10:00Z');
+  const nextMidnight = new Date('2030-01-02T23:05:00Z');
+
+  beforeAll(async () => {
+    await createTable(db, { tableNumber: '270' });
+    await createTable(db, { tableNumber: '271' });
+    await createTable(db, { tableNumber: '272' });
+  });
+
+  it('clears every table still open from the day before, once, and resets staff menu choices', async () => {
+    await clearAllTables(db, 'Edmond');
+    await changeCartLine(db, '270', { menuItemId: pho, delta: 1 }, 'guest');
+    await changeCartLine(db, '271', { menuItemId: pho, delta: 1 }, 'guest');
+    await setWaiterCall(db, '272', true);
+    await setTableMenus(db, '310', 'THAI');
+    // 270 and 272 were opened late in the evening; 271 just after midnight.
+    const opened = async (table: string, at: Date) => {
+      const [t] = await db.select().from(restaurantTables).where(eq(restaurantTables.tableNumber, table));
+      await db.update(tableCarts).set({ openedAt: at }).where(eq(tableCarts.tableId, t!.id));
+    };
+    await opened('270', lateEvening);
+    await opened('272', lateEvening);
+    await opened('271', new Date(justAfterMidnight.getTime() - 5 * 60_000));
+
+    // Two phones asking at the same moment: one clears, the other finds it done.
+    const [a, b] = await Promise.all([
+      clearAtMidnight(db, justAfterMidnight),
+      clearAtMidnight(db, justAfterMidnight),
+    ]);
+    expect([a, b].sort((x, y) => y.length - x.length)).toEqual([['270', '272'], []]);
+
+    const tables = await listTables(db);
+    expect(tables.find((t) => t.tableNumber === '270')!.cart).toBeNull();
+    expect(tables.find((t) => t.tableNumber === '272')!.waiterCalledAt).toBeNull();
+    expect(tables.find((t) => t.tableNumber === '271')!.cart).toMatchObject({ count: 1 });
+    expect((await getTableCart(db, '310', 'en')).menuOverride).toBeNull();
+    const closed = await db.select().from(tableCarts);
+    expect(closed.filter((c) => c.clearedBy === CLEARED_AT_MIDNIGHT)).toHaveLength(2);
+
+    // Later the same day: nothing more is cleared.
+    await setTableMenus(db, '310', 'THAI');
+    expect(await clearAtMidnight(db, new Date('2030-01-02T12:00:00Z'))).toEqual([]);
+    expect((await getTableCart(db, '310', 'en')).menuOverride).toBe('THAI');
+  });
+
+  it('clears again the next midnight, and keeps a record of each', async () => {
+    expect(await clearAtMidnight(db, nextMidnight)).toEqual(['271']);
+    expect((await getTableCart(db, '310', 'en')).menuOverride).toBeNull();
+    const days = await db.select().from(dailyResets);
+    expect(days.filter((d) => d.day >= '2030-01-02').map((d) => [d.day, d.tablesCleared])).toEqual([
+      ['2030-01-02', 2],
+      ['2030-01-03', 1],
+    ]);
   });
 });
