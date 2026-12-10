@@ -45,12 +45,16 @@ a book that turns page by page like the printed menu (chalkboard pages, a photo
 opening each section), or **Modern**, the scrolling list with photos and
 categories · switches between the Vietnamese, Thai (Winterthur only) and drinks
 menus in either (in Winterthur the table decides: 1xx Vietnamese, 2xx both, 3xx
-Thai, with the desserts on a tab of their own for every table) · adds dishes to a cart that survives a reload · shows the cart
-to the waiter, who takes the order (the phone sends no order) · when finished,
-is shown where to pay, with the table number to give at the counter, and invited
-to review the restaurant on Google. A four-step guide (choose · waiter takes the
-order · enjoy · pay) on the start screen, the cart and the paying page shows
-where they are.
+Thai, with the desserts on a tab of their own for every table) · adds dishes to a cart that survives a reload · at a
+table with a staff screen, the cart is shared by everyone at the table: a guest
+confirms it and **sends the order** to the staff, who confirm it for the kitchen;
+or the table reads the menu as it is and taps **Order with a waiter**, which
+the staff screen shows · elsewhere, shows the cart to the waiter, who takes the
+order · when finished, is shown where to pay, with the table number to give at
+the counter, and invited to review the restaurant on Google. A four-step guide
+(choose · send the order, or the waiter takes it · enjoy · pay) on the start
+screen, the cart and the paying page shows where they are. Every table is
+cleared at midnight (Zurich time), so each day starts with empty tables.
 
 What differs between the restaurants is in `src/config/restaurant.ts` (Thai
 menu, dessert card, wine list and teas, staff screen, Saturday menu, where the counter is,

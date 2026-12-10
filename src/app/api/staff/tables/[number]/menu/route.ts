@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '../../../../../../server/db/index';
 import { handleApiError } from '../../../../../../server/http/api';
-import { NO_STORE, invalidBody, notServedHere } from '../../../../../../server/http/table-cart-api';
+import { NO_STORE, invalidBody, notServedHere, cartDb } from '../../../../../../server/http/table-cart-api';
 import { requireStaff } from '../../../../../../server/staff/auth';
 import { getTableCart, setTableMenus } from '../../../../../../server/services/table-cart-service';
 import { parseLocale } from '../../../../../../i18n/locales';
@@ -24,7 +23,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ num
     const { number } = await params;
     const body = Body.safeParse(await request.json().catch(() => null));
     if (!body.success) return invalidBody(body.error);
-    const database = await db();
+    const database = await cartDb();
     await setTableMenus(database, number, body.data.menus === 'SCHEDULE' ? null : body.data.menus);
     const locale = parseLocale(new URL(request.url).searchParams.get('lang'));
     return NextResponse.json(await getTableCart(database, number, locale), { headers: NO_STORE });

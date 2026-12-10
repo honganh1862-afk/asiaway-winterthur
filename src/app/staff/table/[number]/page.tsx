@@ -8,6 +8,7 @@ import { useMenu, type MenuItem } from '../../../../components/customer/useMenu'
 import { SignIn } from '../../../../components/staff/SignIn';
 import { StaffShell } from '../../../../components/staff/StaffShell';
 import {
+  minutesAgo,
   staffFetch,
   usePolling,
   useStaffSession,
@@ -19,9 +20,10 @@ import type { MessageKey } from '../../../../i18n';
 
 /**
  * One table, for the member of staff at it: what the guests have put in the
- * shared cart, changed line by line; dishes added for a guest ordering from
- * the printed menu; and, once the table has paid, clearing it for the next
- * guests. Read again every few seconds, so what a guest adds meanwhile shows.
+ * shared cart, changed line by line, and what they sent, to confirm for the
+ * kitchen; a call for a waiter, to answer; dishes added for a guest ordering
+ * from the printed menu; and, once the table has paid, clearing it for the
+ * next guests. Read again every few seconds, so what a guest adds shows.
  */
 export default function StaffTablePage() {
   const { session, reload } = useStaffSession();
@@ -48,7 +50,8 @@ type Change =
   | { menuItemId: string; from: Course; to: Course }
   | { menuItemId: string; course: Course; note: string }
   | { allAtOnce: boolean }
-  | { tableNote: string };
+  | { tableNote: string }
+  | { waiter: false };
 
 function Table() {
   const { t, locale } = useCustomer();
@@ -70,6 +73,14 @@ function Table() {
   const change = async (body: Change) => {
     setCart(await staffFetch<TableCart>(`${path}/cart?lang=${locale}`, { method: 'POST', body: JSON.stringify(body) }));
   };
+  const confirm = async (scope: 'sent' | 'all') => {
+    setCart(
+      await staffFetch<TableCart>(`${path}/confirm?lang=${locale}`, {
+        method: 'POST',
+        body: JSON.stringify({ scope }),
+      }),
+    );
+  };
 
   if (missing) {
     return (
@@ -87,6 +98,22 @@ function Table() {
         </Link>
         <h1 className="font-display text-3xl font-bold">{t('staff.table.title', { table: tableNumber })}</h1>
       </div>
+
+      {/* The guests would rather order with a waiter: say who is going. */}
+      {cart?.waiterCalledAt && (
+        <div className="space-y-2 border-l-4 border-warn-500 bg-warn-50 p-3" role="status">
+          <p className="font-semibold text-ink">
+            {t('staff.table.waiter', { table: tableNumber, ago: ago(t, cart.waiterCalledAt) })}
+          </p>
+          <button
+            type="button"
+            className="min-h-tap w-full rounded-xl bg-warn-500 px-4 py-2 font-semibold text-white"
+            onClick={() => change({ waiter: false })}
+          >
+            {t('staff.table.waiter.answer')}
+          </button>
+        </div>
+      )}
 
       {/* Staff only: which menus this table's guests see, until it is cleared. */}
       {cart && RESTAURANT.thaiMenu && (
@@ -173,13 +200,7 @@ function Table() {
                             <span className="ml-1 font-semibold text-danger-500">· {t('staff.table.soldOut')}</span>
                           )}
                         </p>
-                        {line.quantity > line.confirmedQuantity ? (
-                          <p className="mt-0.5 inline-block rounded bg-brand-600 px-1.5 text-xs font-bold text-white">
-                            {t('staff.table.new', { count: line.quantity - line.confirmedQuantity })}
-                          </p>
-                        ) : (
-                          <p className="mt-0.5 text-xs font-semibold text-ok-500">✓ {t('staff.board.confirmed')}</p>
-                        )}
+                        <LineStatus line={line} />
                       </div>
                       <span className="font-semibold">{formatMoney(line.unitPriceCents * line.quantity)}</span>
                     </div>
@@ -261,25 +282,8 @@ function Table() {
         </label>
       )}
 
-      {/* Checked with the guests: it goes to the kitchen. */}
-      {cart &&
-        cart.lines.length > 0 &&
-        (cart.pending > 0 ? (
-          <button
-            type="button"
-            // Green, as "confirmed" is everywhere: never mistaken for the red "Paid – clear table".
-            className="min-h-tap w-full rounded-xl bg-ok-500 px-4 py-4 text-base font-semibold text-white"
-            onClick={async () =>
-              setCart(await staffFetch<TableCart>(`${path}/confirm?lang=${locale}`, { method: 'POST' }))
-            }
-          >
-            {t('staff.table.confirm', { count: cart.pending })}
-          </button>
-        ) : (
-          <p className="rounded-xl bg-ok-50 p-3 text-center text-sm font-semibold text-ok-500">
-            ✓ {t('staff.table.allConfirmed', { by: cart.confirmedBy ? ` · ${cart.confirmedBy}` : '' })}
-          </p>
-        ))}
+      {/* Sent by the guests and checked by the staff: it goes to the kitchen. */}
+      {cart && cart.lines.length > 0 && <Confirm cart={cart} onConfirm={confirm} />}
 
       <AddDish
         courses={!(cart?.allAtOnce ?? false)}
@@ -303,8 +307,97 @@ function Table() {
   );
 }
 
+type Translate = ReturnType<typeof useCustomer>['t'];
+
+function ago(t: Translate, iso: string): string {
+  const n = minutesAgo(iso);
+  return n === 0 ? t('staff.ago.now') : t('staff.ago.minutes', { n });
+}
+
+/** Where a dish stands: sent and waiting for the staff, still being chosen, or confirmed. */
+function LineStatus({ line }: { line: TableCart['lines'][number] }) {
+  const { t } = useCustomer();
+  // Never less than confirmed: an older server answer may not know "sent" yet.
+  const sent = Math.max(line.sentQuantity ?? 0, line.confirmedQuantity);
+  const toConfirm = sent - line.confirmedQuantity;
+  const notSent = line.quantity - sent;
+  if (toConfirm === 0 && notSent === 0) {
+    return <p className="mt-0.5 text-xs font-semibold text-ok-500">✓ {t('staff.board.confirmed')}</p>;
+  }
+  return (
+    <p className="mt-0.5 flex flex-wrap gap-1">
+      {toConfirm > 0 && (
+        <span className="rounded bg-brand-600 px-1.5 text-xs font-bold text-white">
+          {t('staff.table.toConfirm', { count: toConfirm })}
+        </span>
+      )}
+      {notSent > 0 && (
+        <span className="rounded bg-surface-sunken px-1.5 text-xs font-bold text-ink-muted">
+          {t('staff.table.notSent', { count: notSent })}
+        </span>
+      )}
+    </p>
+  );
+}
+
+/**
+ * Confirming for the kitchen. What the guests sent is confirmed with one tap;
+ * what they are still choosing only once checked with them at the table (or
+ * when they would rather order with a waiter, all of it at once).
+ */
+function Confirm({ cart, onConfirm }: { cart: TableCart; onConfirm: (scope: 'sent' | 'all') => Promise<void> }) {
+  const { t } = useCustomer();
+  const [busy, setBusy] = useState(false);
+  const run = async (scope: 'sent' | 'all') => {
+    setBusy(true);
+    try {
+      await onConfirm(scope);
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Green, as "confirmed" is everywhere: never mistaken for the red "Paid – clear table".
+  const primary =
+    'min-h-tap w-full rounded-xl bg-ok-500 px-4 py-4 text-base font-semibold text-white disabled:opacity-60';
+
+  if (cart.toConfirm > 0) {
+    return (
+      <div className="space-y-2">
+        <button type="button" disabled={busy} className={primary} onClick={() => run('sent')}>
+          {t('staff.table.confirmSent', { count: cart.toConfirm })}
+        </button>
+        {cart.unsent > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            className="min-h-tap w-full text-sm font-semibold text-ok-500 underline underline-offset-4"
+            onClick={() => run('all')}
+          >
+            {t('staff.table.confirmAlso', { count: cart.unsent })}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (cart.unsent > 0) {
+    return (
+      <div className="space-y-2">
+        <p className="text-center text-sm text-ink-muted">{t('staff.table.choosing')}</p>
+        <button type="button" disabled={busy} className={primary} onClick={() => run('all')}>
+          {t('staff.table.confirmAll', { count: cart.unsent })}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <p className="rounded-xl bg-ok-50 p-3 text-center text-sm font-semibold text-ok-500">
+      ✓ {t('staff.table.allConfirmed', { by: cart.confirmedBy ? ` · ${cart.confirmedBy}` : '' })}
+    </p>
+  );
+}
+
 /** In courses: starter, main course, dessert, drinks. All at once: food, drinks. */
-function groupsOf(cart: TableCart, t: ReturnType<typeof useCustomer>['t']) {
+function groupsOf(cart: TableCart, t: Translate) {
   const food = cart.lines.filter((l) => l.kind !== 'DRINK');
   const drinks = cart.lines.filter((l) => l.kind === 'DRINK');
   const groups = cart.allAtOnce

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { db } from '../../../../../server/db/index';
 import { handleApiError } from '../../../../../server/http/api';
-import { NO_STORE, notServedHere } from '../../../../../server/http/table-cart-api';
+import { NO_STORE, notServedHere, cartDb } from '../../../../../server/http/table-cart-api';
 import { requireStaff } from '../../../../../server/staff/auth';
 import { clearAllTables, listTables } from '../../../../../server/services/table-cart-service';
 
@@ -14,7 +13,7 @@ export async function POST(request: Request) {
   if (off) return off;
   try {
     const staff = requireStaff(request);
-    const database = await db();
+    const database = await cartDb();
     const cleared = await clearAllTables(database, staff);
     return NextResponse.json({ cleared, tables: await listTables(database) }, { headers: NO_STORE });
   } catch (error) {

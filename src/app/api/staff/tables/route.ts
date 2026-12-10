@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '../../../../server/db/index';
 import { handleApiError } from '../../../../server/http/api';
-import { NO_STORE, invalidBody, notServedHere } from '../../../../server/http/table-cart-api';
+import { NO_STORE, invalidBody, notServedHere, cartDb } from '../../../../server/http/table-cart-api';
 import { requireStaff } from '../../../../server/staff/auth';
 import { createTable, listTables } from '../../../../server/services/table-cart-service';
 
@@ -15,7 +14,7 @@ export async function GET(request: Request) {
   if (off) return off;
   try {
     requireStaff(request);
-    return NextResponse.json({ tables: await listTables(await db()) }, { headers: NO_STORE });
+    return NextResponse.json({ tables: await listTables(await cartDb()) }, { headers: NO_STORE });
   } catch (error) {
     return handleApiError(error);
   }
@@ -33,7 +32,7 @@ export async function POST(request: Request) {
     requireStaff(request);
     const body = NewTable.safeParse(await request.json().catch(() => null));
     if (!body.success) return invalidBody(body.error);
-    const database = await db();
+    const database = await cartDb();
     await createTable(database, body.data);
     return NextResponse.json({ tables: await listTables(database) }, { status: 201, headers: NO_STORE });
   } catch (error) {

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCustomer } from '../../components/customer/CustomerProvider';
 import { GuestJourney, PayPrompt } from '../../components/customer/GuestJourney';
+import { WaiterChoice, WaiterOnTheWay } from '../../components/customer/WaiterCall';
 import { RESTAURANT } from '../../config/restaurant';
 import { useFoodMenus } from '../../components/customer/useMenu';
 import type { FoodMenus } from '../../domain/menu/menus';
@@ -25,9 +26,11 @@ const STRIP: Record<FoodMenus, string[]> = {
  *
  * Classic turns pages like the printed menu on the table; Modern is one long,
  * scrollable list with photos. Both carry the same dishes and the same cart.
+ * At a table with a staff screen, the guests also choose how to order: send
+ * their list from the phone, or read the menu and order with a waiter.
  */
 export default function MenuChooserPage() {
-  const { t } = useCustomer();
+  const { t, sharedTable, waiterCalled } = useCustomer();
   const menus = useFoodMenus();
 
   return (
@@ -90,6 +93,14 @@ export default function MenuChooserPage() {
           </span>
         </div>
       </Link>
+
+      {sharedTable && (
+        <section className="space-y-2 border-t border-ink/10 pt-4">
+          <h2 className="h-label">{t('choose.order.title')}</h2>
+          {waiterCalled ? <WaiterOnTheWay /> : <p className="text-sm text-ink-muted">{t('choose.order.body')}</p>}
+          <WaiterChoice />
+        </section>
+      )}
 
       <PayPrompt t={t} />
     </div>

@@ -427,6 +427,12 @@ export const tableCarts = pgTable('table_carts', {
   confirmedNote: text('confirmed_note'),
   confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
   confirmedBy: text('confirmed_by'),
+  /** The table's request as the guests last sent it. */
+  sentNote: text('sent_note'),
+  /** When the guests last sent their order to the staff. */
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  /** The guests asked for a waiter to order with; null once answered. */
+  waiterCalledAt: timestamp('waiter_called_at', { withTimezone: true }),
 });
 
 export const tableCartLines = pgTable(
@@ -443,6 +449,8 @@ export const tableCartLines = pgTable(
     quantity: integer('quantity').notNull(),
     /** How much of the line the staff have confirmed; the rest waits. */
     confirmedQuantity: integer('confirmed_quantity').notNull().default(0),
+    /** How much of it the guests have sent (or the staff added); the rest is still being chosen. */
+    sentQuantity: integer('sent_quantity').notNull().default(0),
     /** A special request for this dish ("no peanuts"). */
     note: text('note'),
     changedBy: text('changed_by').notNull(),
@@ -450,6 +458,13 @@ export const tableCartLines = pgTable(
   },
   (t) => ({ pk: primaryKey({ columns: [t.cartId, t.menuItemId, t.course] }) }),
 );
+
+/** One row per day on which every table was cleared at midnight. */
+export const dailyResets = pgTable('daily_resets', {
+  day: date('day').primaryKey(),
+  doneAt: timestamp('done_at', { withTimezone: true }).notNull().defaultNow(),
+  tablesCleared: integer('tables_cleared').notNull().default(0),
+});
 
 export const schema = {
   users,
@@ -473,4 +488,5 @@ export const schema = {
   loginAttempts,
   tableCarts,
   tableCartLines,
+  dailyResets,
 };
