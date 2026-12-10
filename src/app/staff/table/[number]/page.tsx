@@ -115,6 +115,9 @@ function Table() {
         </div>
       )}
 
+      {/* What to type into the POS: only what is new since the last confirmation. */}
+      {cart && cart.toConfirm > 0 && <ToType cart={cart} onConfirm={confirm} />}
+
       {/* Staff only: which menus this table's guests see, until it is cleared. */}
       {cart && RESTAURANT.thaiMenu && (
         <section className="space-y-2">
@@ -282,8 +285,8 @@ function Table() {
         </label>
       )}
 
-      {/* Sent by the guests and checked by the staff: it goes to the kitchen. */}
-      {cart && cart.lines.length > 0 && <Confirm cart={cart} onConfirm={confirm} />}
+      {/* Nothing sent to confirm: still being chosen, or all confirmed. */}
+      {cart && cart.lines.length > 0 && cart.toConfirm === 0 && <Confirm cart={cart} onConfirm={confirm} />}
 
       <AddDish
         courses={!(cart?.allAtOnce ?? false)}
@@ -337,6 +340,66 @@ function LineStatus({ line }: { line: TableCart['lines'][number] }) {
         </span>
       )}
     </p>
+  );
+}
+
+/**
+ * Each round the guests send, at the top of the page: only the dishes not
+ * confirmed yet, as many as are new (one more spring roll, not all three), by
+ * dish number, to type into the POS. Confirming clears it until the next round.
+ */
+function ToType({ cart, onConfirm }: { cart: TableCart; onConfirm: (scope: 'sent' | 'all') => Promise<void> }) {
+  const { t } = useCustomer();
+  const rows = cart.lines
+    .map((line) => ({
+      line,
+      count: Math.max(line.sentQuantity ?? 0, line.confirmedQuantity) - line.confirmedQuantity,
+    }))
+    .filter((row) => row.count > 0);
+  const again = cart.lines.some((line) => line.confirmedQuantity > 0);
+  return (
+    <section className="space-y-2 border-2 border-brand-600 bg-surface p-3" aria-labelledby="to-type">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 id="to-type" className="h-label text-brand-700">
+          {t('staff.table.pos.title')}
+        </h2>
+        {cart.sentAt && (
+          <span className="text-xs text-ink-muted">{t('staff.table.pos.sent', { ago: ago(t, cart.sentAt) })}</span>
+        )}
+      </div>
+      {again && <p className="text-sm font-semibold text-ink">{t('staff.table.pos.again')}</p>}
+      <ul className="divide-y divide-ink/10">
+        {rows.map(({ line, count }) => (
+          <li key={`${line.menuItemId}:${line.course}`} className="flex items-start gap-3 py-2">
+            <span className="min-w-[2.5rem] font-display text-2xl font-bold">{count}×</span>
+            <span className="min-w-[3.25rem] font-display text-2xl font-bold text-brand-600">
+              {line.dishNumber ?? '·'}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium leading-snug">
+                {line.name}
+                {line.volume && <span className="text-ink-muted"> · {line.volume}</span>}
+              </span>
+              <span className="block text-xs text-ink-muted">
+                {line.kind === 'DRINK'
+                  ? t('course.drinks')
+                  : cart.allAtOnce
+                    ? t('cart.serve.allAtOnce')
+                    : `${line.course} · ${t(`course.${line.course}` as MessageKey)}`}
+              </span>
+              {line.note && <span className="block text-sm font-semibold text-brand-700">“{line.note}”</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {cart.requestToConfirm && (
+        <p className="bg-brand-50 p-2 text-sm">
+          <span className="font-semibold">{t('staff.table.note')}:</span> {cart.requestToConfirm}
+        </p>
+      )}
+      <p className="text-xs text-ink-muted">{t('staff.table.pos.hint')}</p>
+      <Confirm cart={cart} onConfirm={onConfirm} />
+    </section>
   );
 }
 

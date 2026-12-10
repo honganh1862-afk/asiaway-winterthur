@@ -205,5 +205,10 @@
   "staff.table.choosing": "The guests are still choosing: nothing has been sent yet.",
   "staff.table.confirmSent": "Confirm the order ({count} sent) · to the kitchen",
   "staff.table.confirmAll": "Confirm with the guests ({count}) · to the kitchen",
-  "staff.table.confirmAlso": "Also confirm the {count} not sent (checked with the guests)"
+  "staff.table.confirmAlso": "Also confirm the {count} not sent (checked with the guests)",
+  "staff.table.pos.title": "Type into the POS",
+  "staff.table.pos.sent": "sent {ago}",
+  "staff.table.pos.again": "Another round: only what is new since the last confirmation.",
+  "staff.table.pos.hint": "Type these into the POS, then confirm.",
+  "staff.board.again": "Ordered again · {count} to confirm"
 }

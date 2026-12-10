@@ -363,14 +363,14 @@ describe('sending the order', () => {
     await changeCartLine(db, '250', { menuItemId: pho, delta: 1 }, 'guest');
     await setTableNote(db, '250', 'No peanuts at all');
     // 3 dishes and the table's request.
-    expect(await cart()).toMatchObject({ unsent: 4, toConfirm: 0, sentAt: null });
+    expect(await cart()).toMatchObject({ unsent: 4, toConfirm: 0, sentAt: null, requestToConfirm: null });
     expect((await board()).cart).toMatchObject({ unsent: 4, toConfirm: 0, sentAt: null });
   });
 
   it('sends everything to the staff, who see it waiting for them', async () => {
     expect(await sendOrder(db, '250')).toBe(4);
     const sent = await cart();
-    expect(sent).toMatchObject({ unsent: 0, toConfirm: 4 });
+    expect(sent).toMatchObject({ unsent: 0, toConfirm: 4, requestToConfirm: 'No peanuts at all' });
     expect(sent.sentAt).not.toBeNull();
     expect(sent.lines.every((l) => l.sentQuantity === l.quantity && l.confirmedQuantity === 0)).toBe(true);
     expect((await board()).cart).toMatchObject({ unsent: 0, toConfirm: 4, sentAt: sent.sentAt });
@@ -405,7 +405,7 @@ describe('sending the order', () => {
     // Three dishes (the request is confirmed with them, but is not a dish).
     expect(await confirmOrder(db, '250', 'Viet', 'sent')).toBe(3);
     const confirmed = await cart();
-    expect(confirmed).toMatchObject({ toConfirm: 0, unsent: 1, confirmedBy: 'Viet' });
+    expect(confirmed).toMatchObject({ toConfirm: 0, unsent: 1, confirmedBy: 'Viet', requestToConfirm: null });
     expect(confirmed.lines.find((l) => l.menuItemId === cola)).toMatchObject({ quantity: 1, sentQuantity: 0, confirmedQuantity: 0 });
     expect(confirmed.lines.find((l) => l.menuItemId === pho)).toMatchObject({ quantity: 1, confirmedQuantity: 1 });
   });
@@ -441,6 +441,39 @@ describe('sending the order', () => {
     await setTableNote(db, '250', 'Table moved to 251', { staff: 'Yen' });
     expect(await cart()).toMatchObject({ unsent: 0, toConfirm: 1 });
     await clearTable(db, '250', 'Yen');
+  });
+});
+
+describe('ordering again', () => {
+  beforeAll(async () => {
+    await createTable(db, { tableNumber: '255' });
+  });
+  const cart = () => getTableCart(db, '255', 'en');
+  const toType = async () =>
+    (await cart()).lines
+      .filter((l) => l.sentQuantity > l.confirmedQuantity)
+      .map((l) => [l.menuItemId, l.sentQuantity - l.confirmedQuantity]);
+
+  it('shows each new round apart: only what is new since the last confirmation', async () => {
+    await changeCartLine(db, '255', { menuItemId: springRolls, delta: 2 }, 'guest');
+    await sendOrder(db, '255');
+    await confirmOrder(db, '255', 'Viet', 'sent');
+    expect(await toType()).toEqual([]);
+
+    // The guests order again: one more spring roll and two colas.
+    await changeCartLine(db, '255', { menuItemId: springRolls, delta: 1 }, 'guest');
+    await changeCartLine(db, '255', { menuItemId: cola, delta: 2 }, 'guest');
+    await setTableNote(db, '255', 'One cola without ice');
+    expect(await sendOrder(db, '255')).toBe(4);
+    expect(await toType()).toEqual([
+      [springRolls, 1],
+      [cola, 2],
+    ]);
+    expect(await cart()).toMatchObject({ toConfirm: 4, requestToConfirm: 'One cola without ice' });
+
+    expect(await confirmOrder(db, '255', 'Viet', 'sent')).toBe(3);
+    expect(await toType()).toEqual([]);
+    expect(await cart()).toMatchObject({ toConfirm: 0, requestToConfirm: null });
   });
 });
 

@@ -138,7 +138,9 @@ function Board() {
                     <span className="min-w-0 flex-1">
                       {sent && (
                         <span className="block font-semibold">
-                          {t('staff.board.sent', { count: table.cart!.toConfirm })}
+                          {t(table.cart!.confirmed ? 'staff.board.again' : 'staff.board.sent', {
+                            count: table.cart!.toConfirm,
+                          })}
                         </span>
                       )}
                       {table.waiterCalledAt && (

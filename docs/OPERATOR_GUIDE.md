@@ -78,6 +78,13 @@ screen. Tap your name and type the PIN; the sign-in lasts 12 hours.
   is confirmed and goes to the kitchen. If the guests have added dishes they
   have not sent, they stay unconfirmed; once you have checked them with the
   guests, **Also confirm the n not sent** confirms them too.
+- **Ordering again:** each time a table sends, it comes back to the top of the
+  board under **New orders** ("Ordered again"), and the table's page opens with
+  a **Type into the POS** box: only what is new since the last confirmation
+  (one more spring roll, not all three), as quantity and dish number, with any
+  new request. Type those into the POS, then tap **Confirm the order**: the box
+  clears until the next round. (For now the POS is typed in by hand; a SumUp
+  link would replace this step.)
 - Once sent, a dish is yours to change: the guests can add more of it (which
   waits to be sent and confirmed again) but cannot lower or remove it.
 - **Guests ordering with a waiter:** a table can just read the menu and tap

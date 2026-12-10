@@ -87,6 +87,8 @@ export interface TableCart {
   readonly unsent: number;
   /** When the guests last sent their order, or null. */
   readonly sentAt: string | null;
+  /** The request for the whole table as sent, while not confirmed yet; else null. */
+  readonly requestToConfirm: string | null;
   /** When the guests asked for a waiter to order with; null once answered. */
   readonly waiterCalledAt: string | null;
   readonly confirmedAt: string | null;
@@ -195,6 +197,7 @@ export async function getTableCart(
       toConfirm: 0,
       unsent: 0,
       sentAt: null,
+      requestToConfirm: null,
       waiterCalledAt: null,
       confirmedAt: null,
       confirmedBy: null,
@@ -244,6 +247,7 @@ export async function getTableCart(
       (noteChanged(cart.sentNote, cart.confirmedNote) ? 1 : 0),
     unsent: lines.reduce((n, l) => n + l.quantity - l.sentQuantity, 0) + (noteChanged(cart.note, cart.sentNote) ? 1 : 0),
     sentAt: cart.sentAt?.toISOString() ?? null,
+    requestToConfirm: cart.sentNote && noteChanged(cart.sentNote, cart.confirmedNote) ? cart.sentNote : null,
     waiterCalledAt: cart.waiterCalledAt?.toISOString() ?? null,
     confirmedAt: cart.confirmedAt?.toISOString() ?? null,
     confirmedBy: cart.confirmedBy,
