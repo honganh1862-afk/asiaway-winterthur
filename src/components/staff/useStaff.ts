@@ -96,6 +96,8 @@ export interface TableCart {
   toConfirm: number;
   unsent: number;
   sentAt: string | null;
+  /** The request for the whole table as sent, not confirmed yet. */
+  requestToConfirm: string | null;
   waiterCalledAt: string | null;
   confirmedAt: string | null;
   confirmedBy: string | null;

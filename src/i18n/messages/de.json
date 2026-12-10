@@ -205,5 +205,10 @@
   "staff.table.choosing": "Die Gäste wählen noch: Es wurde noch nichts gesendet.",
   "staff.table.confirmSent": "Bestellung bestätigen ({count} gesendet) · an die Küche",
   "staff.table.confirmAll": "Mit den Gästen bestätigen ({count}) · an die Küche",
-  "staff.table.confirmAlso": "Auch die {count} nicht gesendeten bestätigen (mit den Gästen geprüft)"
+  "staff.table.confirmAlso": "Auch die {count} nicht gesendeten bestätigen (mit den Gästen geprüft)",
+  "staff.table.pos.title": "In die Kasse eingeben",
+  "staff.table.pos.sent": "gesendet {ago}",
+  "staff.table.pos.again": "Nachbestellung: nur, was seit der letzten Bestätigung neu ist.",
+  "staff.table.pos.hint": "Diese in die Kasse eingeben, dann bestätigen.",
+  "staff.board.again": "Nachbestellung · {count} zu bestätigen"
 }

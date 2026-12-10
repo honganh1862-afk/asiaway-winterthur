@@ -205,5 +205,10 @@
   "staff.table.choosing": "Khách vẫn đang chọn món: chưa gửi gì.",
   "staff.table.confirmSent": "Xác nhận đơn ({count} đã gửi) · gửi vào bếp",
   "staff.table.confirmAll": "Xác nhận cùng khách ({count}) · gửi vào bếp",
-  "staff.table.confirmAlso": "Xác nhận luôn {count} món chưa gửi (đã hỏi khách)"
+  "staff.table.confirmAlso": "Xác nhận luôn {count} món chưa gửi (đã hỏi khách)",
+  "staff.table.pos.title": "Nhập vào máy POS",
+  "staff.table.pos.sent": "đã gửi {ago}",
+  "staff.table.pos.again": "Gọi thêm: chỉ những món mới kể từ lần xác nhận trước.",
+  "staff.table.pos.hint": "Nhập các món này vào máy POS, rồi xác nhận.",
+  "staff.board.again": "Gọi thêm · {count} cần xác nhận"
 }
