@@ -615,7 +615,7 @@ function DishEntry({
           </span>
         </div>
         <div className="mt-0.5 flex items-baseline justify-between gap-2 text-[13px] leading-snug">
-          <span className="min-w-0 italic text-book-dim">{showVi && item.nameVi !== item.name ? item.nameVi : ''}</span>
+          <span className="min-w-0 italic text-book-dim">{showVi && hasOwnViName(item) ? item.nameVi : ''}</span>
           {/* Never let "no codes" read as "no allergens" on a dish; a drink
               without codes shows none, as on the printed drinks list. */}
           {(declared || !drink) && (
@@ -822,7 +822,7 @@ function PhotoPage({
           {item.dishNumber && <span className="text-book-chalk/80">n° {item.dishNumber} - </span>}
           <span className="font-semibold">{item.name}</span>
         </p>
-        {showVi && item.nameVi !== item.name && (
+        {showVi && hasOwnViName(item) && (
           <p className="text-sm italic text-book-chalk/90">{item.nameVi}</p>
         )}
       </div>
@@ -869,3 +869,13 @@ const arrow = (d: string) => (
 const ARROW_LEFT = arrow('M15 5l-7 7 7 7');
 const ARROW_RIGHT = arrow('M9 5l7 7-7 7');
 const CONTENTS_ICON = arrow('M4 6h16M4 12h16M4 18h10');
+
+/**
+ * Whether the Vietnamese name says something the dish's name does not: not
+ * when they are the same, nor when the name already carries it, as in
+ * "Phở Bò (Beef Noodle Soup)".
+ */
+function hasOwnViName(item: { name: string; nameVi: string }): boolean {
+  const plain = (text: string) => text.normalize('NFC').toLocaleLowerCase('vi');
+  return !plain(item.name).includes(plain(item.nameVi));
+}

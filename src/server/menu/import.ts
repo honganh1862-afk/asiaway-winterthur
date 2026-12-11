@@ -203,6 +203,18 @@ export function slugify(value: string): string {
  * shifts if the restaurant reorders the menu, and a shifting key would create
  * duplicates on the next import.
  */
+/**
+ * Dishes renamed on the menu, by their new English name, with the name their
+ * key was made from. The key stays, so the rename updates the dish in place:
+ * carts, sold-out marks and photos follow it, instead of a second dish
+ * appearing beside the old one.
+ */
+const KEY_NAMES: Readonly<Record<string, string>> = {
+  'Phở Bò (Beef Noodle Soup)': 'Beef Noodle Soup',
+  'Bún Bò Huế (Spicy Beef Noodle Soup)': 'Huế Spicy Beef Soup',
+  'Bún Riêu (Crab Noodle Soup)': 'Crab Noodle Soup',
+};
+
 export function buildExternalKey(categorySlug: string, baseDishNumber: string, nameEn: string): string {
   return `${categorySlug}:${baseDishNumber}:${slugify(nameEn)}`;
 }
@@ -280,7 +292,7 @@ export function parseMenuCsv(csvText: string, options: ParseMenuOptions = {}): I
   const seenKeys = new Set<string>();
   const items: ImportedMenuItem[] = numbered.map((item, index) => {
     const meta = CATEGORY_META[item.category]!;
-    const externalKey = buildExternalKey(meta.slug, item.baseDishNumber, item.nameEn);
+    const externalKey = buildExternalKey(meta.slug, item.baseDishNumber, KEY_NAMES[item.nameEn] ?? item.nameEn);
     if (seenKeys.has(externalKey)) {
       throw new Error(`Duplicate external key "${externalKey}" — menu items must be distinguishable`);
     }

@@ -69,6 +69,24 @@ describe('menu import from the real Asiaway CSV', () => {
     );
   });
 
+  it('gives Phở Bò, Bún Bò Huế and Bún Riêu their Vietnamese names, keeping their keys', () => {
+    const byNumber = (n: string) => menu.items.find((i) => i.dishNumber === n)!;
+    expect(byNumber('40')).toMatchObject({
+      nameEn: 'Phở Bò (Beef Noodle Soup)',
+      nameDe: 'Phở Bò (Rindfleisch-Nudelsuppe)',
+      nameVi: 'Phở bò',
+      externalKey: 'noodle-soup:40:beef-noodle-soup',
+    });
+    expect(byNumber('43')).toMatchObject({
+      nameEn: 'Bún Bò Huế (Spicy Beef Noodle Soup)',
+      externalKey: 'noodle-soup:43:hue-spicy-beef-soup',
+    });
+    expect(byNumber('44')).toMatchObject({
+      nameEn: 'Bún Riêu (Crab Noodle Soup)',
+      externalKey: 'noodle-soup:44:crab-noodle-soup',
+    });
+  });
+
   it('keeps all three languages populated for every item', () => {
     for (const i of menu.items) {
       for (const field of [i.nameEn, i.nameDe, i.nameVi, i.descriptionEn, i.descriptionDe, i.descriptionVi]) {
