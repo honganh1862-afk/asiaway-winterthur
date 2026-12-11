@@ -75,6 +75,25 @@ describe('loading the shipped menu on boot', () => {
     expect(row!.priceCents).toBe(winterthur.food.items[2]!.priceCents);
   });
 
+  it('brings a new name or description to a dish still on the menu, in place', async () => {
+    const item = winterthur.food.items.find((i) => i.dishNumber === '40')!;
+    // The database as it was before the menu gave Phở Bò its Vietnamese name.
+    await db
+      .update(menuItems)
+      .set({ nameEn: 'Beef Noodle Soup', nameDe: 'Rindfleisch-Nudelsuppe', descriptionEn: 'old' })
+      .where(eq(menuItems.externalKey, item.externalKey));
+
+    expect(await syncShippedMenuIfMissing(db, winterthur)).toEqual({ imported: true, missing: 0, changed: 1 });
+    const rows = await db.select().from(menuItems).where(eq(menuItems.dishNumber, '40'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      externalKey: 'noodle-soup:40:beef-noodle-soup',
+      nameEn: 'Phở Bò (Beef Noodle Soup)',
+      nameDe: 'Phở Bò (Rindfleisch-Nudelsuppe)',
+      descriptionEn: item.descriptionEn,
+    });
+  });
+
   it('never compares, or brings back, a retired dish', async () => {
     const key = winterthur.food.items[3]!.externalKey;
     await db.update(menuItems).set({ isActive: false, priceCents: 1 }).where(eq(menuItems.externalKey, key));

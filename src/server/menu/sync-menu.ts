@@ -141,9 +141,9 @@ export async function applyShippedMenu(
  * guests saw no Thai tab. Like the schema migrations, the menu now follows the
  * deployment on its own.
  *
- * It also runs when a dish still on the menu has a new price or photo in the
- * shipped files (the dessert photos reached a database that already had the
- * desserts this way).
+ * It also runs when a dish still on the menu has a new price, photo, name or
+ * description in the shipped files (the dessert photos reached a database that
+ * already had the desserts this way, and Phở Bò its Vietnamese name).
  *
  * Nearly every cold start finds everything current and costs one SELECT. A dish
  * the restaurant has retired (inactive) still counts as present and is never
@@ -154,9 +154,24 @@ export async function syncShippedMenuIfMissing(
   menu: ShippedMenu = loadShippedMenu(),
 ): Promise<{ imported: boolean; missing: number; changed: number }> {
   const result = await database.execute(
-    sql`SELECT external_key, is_active, price_cents, image_path FROM menu_items`,
+    sql`SELECT external_key, is_active, price_cents, image_path, name_en, name_de, name_vi,
+               description_en, description_de, description_vi
+        FROM menu_items`,
   );
-  type Row = { external_key: string; is_active: boolean; price_cents: number; image_path: string | null };
+  type Row = {
+    external_key: string;
+    is_active: boolean;
+    price_cents: number;
+    image_path: string | null;
+    name_en: string;
+    name_de: string;
+    name_vi: string;
+    description_en: string | null;
+    description_de: string | null;
+    description_vi: string | null;
+  };
+  const differs = (stored: string | null | undefined, shipped: string | null | undefined) =>
+    (stored ?? '') !== (shipped ?? '');
   const rows = (result as unknown as { rows?: Row[] }).rows ?? (result as any);
   const stored = new Map<string, Row>(
     (Array.isArray(rows) ? (rows as Row[]) : []).map((r) => [r.external_key, r]),
@@ -171,7 +186,13 @@ export async function syncShippedMenuIfMissing(
     else if (
       row.is_active &&
       (Number(row.price_cents) !== item.priceCents ||
-        (row.image_path ?? null) !== photoFor(menu.photos, item.dishNumber))
+        (row.image_path ?? null) !== photoFor(menu.photos, item.dishNumber) ||
+        differs(row.name_en, item.nameEn) ||
+        differs(row.name_de, item.nameDe) ||
+        differs(row.name_vi, item.nameVi) ||
+        differs(row.description_en, item.descriptionEn) ||
+        differs(row.description_de, item.descriptionDe) ||
+        differs(row.description_vi, item.descriptionVi))
     ) {
       changed += 1;
     }
